@@ -101,17 +101,19 @@ export function parseOwnershipDocument(xmlText) {
         dateOnly(tagValue(block, 'transactionDate')) ||
         dateOnly(tag(block, 'transactionDate'))
       const shares = Number(String(sharesRaw).replace(/,/g, ''))
-      const price = Number(String(priceRaw).replace(/,/g, ''))
+      const price = Number(String(priceRaw).replace(/[$,]/g, ''))
+      const shareCount = Number.isFinite(shares) ? shares : null
+      // Missing price is an empty <value> or a footnoteId-only tag. Number('') is 0,
+      // so a >= 0 check would store shares * 0 and wipe the share count.
+      const unitPrice = Number.isFinite(price) && price > 0 ? price : null
       const amount =
-        Number.isFinite(shares) && Number.isFinite(price) && shares > 0 && price >= 0
-          ? shares * price
-          : Number.isFinite(shares)
-            ? shares
-            : null
+        shareCount != null && shareCount > 0 && unitPrice != null
+          ? shareCount * unitPrice
+          : shareCount
       return {
         code: clean(code).toUpperCase(),
-        shares: Number.isFinite(shares) ? shares : null,
-        price: Number.isFinite(price) ? price : null,
+        shares: shareCount,
+        price: unitPrice,
         amount,
         tradeDate,
       }
