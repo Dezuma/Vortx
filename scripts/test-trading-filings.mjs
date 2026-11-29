@@ -173,6 +173,33 @@ check('Form 4 ownership XML supplies code/shares/trade date', () => {
   if (parsed.transactionCode !== 'P') throw new Error('bad code')
   if (parsed.tradeDate !== '2026-07-22') throw new Error('bad trade date')
   if (parsed.amount !== 10500) throw new Error(`bad amount ${parsed.amount}`)
+  const footnotePrice = `<?xml version="1.0"?>
+  <ownershipDocument>
+    <issuer>
+      <issuerCik>0001234567</issuerCik>
+      <issuerName>Example Issuer Inc</issuerName>
+      <issuerTradingSymbol>EXMP</issuerTradingSymbol>
+    </issuer>
+    <reportingOwner>
+      <reportingOwnerId>
+        <rptOwnerCik>0001111111</rptOwnerCik>
+        <rptOwnerName>Jane Executive</rptOwnerName>
+      </reportingOwnerId>
+    </reportingOwner>
+    <nonDerivativeTransaction>
+      <transactionDate><value>2026-07-22</value></transactionDate>
+      <transactionCoding><transactionCode>S</transactionCode></transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>10000</value></transactionShares>
+        <transactionPricePerShare><footnoteId id="F1"/></transactionPricePerShare>
+      </transactionAmounts>
+    </nonDerivativeTransaction>
+  </ownershipDocument>`
+  const footnoteParsed = parseOwnershipDocument(footnotePrice)
+  if (!footnoteParsed || footnoteParsed.transactionCode !== 'S') throw new Error('bad footnote code')
+  if (footnoteParsed.shares !== 10000) throw new Error(`bad footnote shares ${footnoteParsed.shares}`)
+  if (footnoteParsed.price != null) throw new Error(`footnote price should be absent, got ${footnoteParsed.price}`)
+  if (footnoteParsed.amount !== 10000) throw new Error(`footnote price wiped shares: ${footnoteParsed.amount}`)
   const indexUrl = indexJsonUrlFromAtomLink(
     'https://www.sec.gov/Archives/edgar/data/1/0001-index.htm',
   )
