@@ -270,6 +270,13 @@ async function fetchRss(url, fetchImpl) {
   return response.text()
 }
 
+function persistedDetectionMatches(event, hit) {
+  const expectedMs = Date.parse(String(detectionTimestamp(event) || ''))
+  const storedMs = Date.parse(String(hit?.detected_at || ''))
+  if (!Number.isFinite(expectedMs) || !Number.isFinite(storedMs)) return false
+  return Math.abs(expectedMs - storedMs) <= 1000
+}
+
 function pickCoverageFromItems(items, event, detectedMs, source) {
   const matches = items
     .map((item) => ({ item, ms: Date.parse(item.pubDate) }))
@@ -441,6 +448,9 @@ export async function enrichEventsWithNewsCoverage(events = [], opts = {}) {
   for (const event of trading) {
     const hit = persisted.get(event.id)
     if (!hit?.news_mentioned_at) continue
+    // Persisted stamps must match this record's own detection time. A caller
+    // who only knows the event id cannot backdate detected_at and keep the row.
+    if (!persistedDetectionMatches(event, hit)) continue
     if (
       !isFilingRelevantItem(
         {
