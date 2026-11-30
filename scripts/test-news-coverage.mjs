@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { coverageEventsFromRecords } from '../frontend/functions/api/coverage-enrich.js'
 import {
   buildCoverageQuery,
   detectionTimestamp,
@@ -195,6 +196,101 @@ try {
   failed += 1
   console.error(
     'fail enrich ignores generic ticker news:',
+    error instanceof Error ? error.message : error,
+  )
+}
+
+check('coverage inputs drop client dates and tickers', () => {
+  const [event] = coverageEventsFromRecords([
+    {
+      id: 'evt-1',
+      event_type: 'form_4',
+      title: 'Form 4 insider filing: FARRELL PETER C (RMD) sale',
+      summary: 'Issuer on record: RESMED INC. Ticker on record: RMD.',
+      filing_date: '2026-07-30',
+      created_at: '2026-07-30T18:00:00Z',
+      detected_at: '2020-01-01T00:00:00Z',
+      signal_meta: { ticker_label: 'AAPL' },
+    },
+  ])
+  if (!event) throw new Error('expected stored filing')
+  if (event.detected_at || event.signal_meta) throw new Error('client fields leaked into coverage input')
+  const query = buildCoverageQuery(event)
+  if (!query?.includes('RMD')) throw new Error(String(query))
+  if (query.includes('AAPL')) throw new Error(query)
+})
+
+try {
+  const event = {
+    id: 'e3',
+    event_type: 'form_4',
+    created_at: '2026-07-30T18:00:00Z',
+    filing_date: '2026-07-30',
+    signal_meta: { ticker_label: 'PBF', filer_label: 'Pat Insider' },
+  }
+  const enriched = await enrichEventsWithNewsCoverage([event], {
+    maxEvents: 1,
+    concurrency: 1,
+    budgetMs: 2000,
+    persistedCoverage: new Map([
+      [
+        'e3',
+        {
+          detected_at: '2026-07-01T14:00:00.000Z',
+          news_mentioned_at: '2026-07-02T15:00:00.000Z',
+          coverage_title: 'PBF insider sold shares in Form 4 filing',
+        },
+      ],
+    ]),
+    fetchImpl: async () => new Response('', { status: 500 }),
+    cacheApi: null,
+  })
+  if (enriched[0].news_mentioned_at) throw new Error('backdated persisted stamp was kept')
+  console.log('ok enrich ignores backdated persisted coverage')
+} catch (error) {
+  failed += 1
+  console.error(
+    'fail enrich ignores backdated persisted coverage:',
+    error instanceof Error ? error.message : error,
+  )
+}
+
+try {
+  const event = {
+    id: 'e4',
+    event_type: 'form_4',
+    created_at: '2026-07-30T18:00:00Z',
+    filing_date: '2026-07-30',
+    signal_meta: { ticker_label: 'PBF', filer_label: 'Pat Insider' },
+  }
+  const detected = detectionTimestamp(event)
+  const enriched = await enrichEventsWithNewsCoverage([event], {
+    maxEvents: 1,
+    concurrency: 1,
+    budgetMs: 2000,
+    persistedCoverage: new Map([
+      [
+        'e4',
+        {
+          detected_at: detected,
+          news_mentioned_at: '2026-07-30T16:00:00.000Z',
+          coverage_title: 'PBF insider sold shares in Form 4 filing',
+        },
+      ],
+    ]),
+    fetchImpl: async () => {
+      throw new Error('lookup should not run')
+    },
+    cacheApi: null,
+  })
+  if (enriched[0].news_mentioned_at !== '2026-07-30T16:00:00.000Z') {
+    throw new Error(`expected stored stamp, got ${enriched[0].news_mentioned_at}`)
+  }
+  console.log('ok enrich keeps persisted coverage that matches the filing')
+} catch (error) {
+  failed += 1
+  console.error(
+    'fail enrich keeps persisted coverage that matches the filing:',
     error instanceof Error ? error.message : error,
   )
 }

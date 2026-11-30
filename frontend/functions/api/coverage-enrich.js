@@ -2,10 +2,29 @@ import { json, supabaseRest, hasSupabase } from '../lib/supabase-rest.js'
 import { enrichEventsWithNewsCoverage } from '../lib/news-coverage.js'
 import { rateLimit, rateLimitResponse } from '../lib/rate-limit.js'
 
+const COVERAGE_EVENT_TYPES = new Set(['form_4', 'congress_trade', 'institutional_13f'])
+
 /**
- * POST { events: [{ id, event_type, created_at, entity_name, signal_meta, ticker }] }
+ * Build coverage inputs from stored filings only.
+ * Client dates, tickers, and names are ignored so a caller cannot backdate detection.
+ */
+export function coverageEventsFromRecords(rows) {
+  return (rows || [])
+    .filter((row) => row?.id && COVERAGE_EVENT_TYPES.has(String(row.event_type || '')))
+    .map((row) => ({
+      id: row.id,
+      event_type: row.event_type,
+      title: row.title || '',
+      summary: row.summary || '',
+      filing_date: row.filing_date || null,
+      created_at: row.created_at || null,
+    }))
+}
+
+/**
+ * POST { events: [{ id }] }
  * Returns { ok, coverage: { [eventId]: { detected_at, news_mentioned_at, ... } } }
- * Rate-limited; only enriches event IDs that exist in legal_events.
+ * Rate-limited. Dates and names come from legal_events, not the request body.
  */
 export async function onRequestPost({ request, env }) {
   const retryAfter = rateLimit(request, { keyPrefix: 'coverage-enrich', limit: 20, windowMs: 60_000 })
@@ -27,20 +46,23 @@ export async function onRequestPost({ request, env }) {
     ...new Set(events.map((row) => String(row?.id || '').trim()).filter(Boolean)),
   ].slice(0, 40)
 
-  let allowedIds = new Set(requestedIds)
-  if (hasSupabase(env) && requestedIds.length) {
+  if (!hasSupabase(env)) {
+    return json({ ok: false, error: 'supabase_unconfigured', coverage: {} }, { status: 503 })
+  }
+
+  let knownEvents = []
+  if (requestedIds.length) {
     try {
       const rows = await supabaseRest(
         env,
-        `legal_events?select=id&id=in.(${requestedIds.map((id) => encodeURIComponent(id)).join(',')})`,
+        `legal_events?select=id,event_type,title,summary,filing_date,created_at&id=in.(${requestedIds.map((id) => encodeURIComponent(id)).join(',')})`,
       )
-      allowedIds = new Set((rows || []).map((row) => String(row.id || '').trim()).filter(Boolean))
+      knownEvents = coverageEventsFromRecords(rows)
     } catch {
       return json({ ok: false, error: 'event_lookup_failed', coverage: {} }, { status: 503 })
     }
   }
 
-  const knownEvents = events.filter((row) => allowedIds.has(String(row?.id || '').trim()))
   if (!knownEvents.length) {
     return json({ ok: true, coverage: {}, source: 'news_rss', checked: 0, rejected: events.length })
   }
@@ -50,8 +72,8 @@ export async function onRequestPost({ request, env }) {
       maxEvents: Math.min(24, knownEvents.length),
       concurrency: 4,
       budgetMs: 5000,
-      env: hasSupabase(env) ? env : null,
-      supabaseRest: hasSupabase(env) ? supabaseRest : null,
+      env,
+      supabaseRest,
     })
     const coverage = {}
     for (const event of enriched) {
