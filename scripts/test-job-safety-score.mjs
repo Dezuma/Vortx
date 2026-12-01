@@ -5,6 +5,7 @@ import {
   formatWorkerScale,
   isJobSafetyMatchAcceptable,
   isWarnLayoffEvent,
+  jurisdictionMatchesState,
   normalizeUsState,
 } from '../frontend/functions/lib/job-safety-score.js'
 
@@ -95,6 +96,37 @@ check('unlocked result includes summary and source fields', () => {
   const result = buildJobSafetyScoreResults(data, { unlocked: true, stateAbbr: 'TX' })
   if (result.records[0].locked) throw new Error('expected unlocked')
   if (!result.records[0].summary_preview) throw new Error('expected summary')
+})
+
+check('does not count another state WARN as the searched state', () => {
+  if (jurisdictionMatchesState('Miami, Florida', 'OR')) throw new Error('Florida must not match Oregon')
+  if (!jurisdictionMatchesState('Portland, Multnomah, OR', 'OR')) throw new Error('OR token should match')
+  const data = {
+    entities: [{ id: 'e1', canonical_name: 'Example Manufacturing LLC', jurisdiction: 'Florida' }],
+    events: [
+      {
+        id: 'ev1',
+        entity_id: 'e1',
+        event_type: 'warn_notice',
+        title: 'WARN notice: Example Manufacturing LLC',
+        summary: 'WARN notice listed 120 affected workers.',
+        source_id: 's1',
+        jurisdiction: 'Miami, Florida',
+        filing_date: '2026-06-30',
+        severity: 80,
+      },
+    ],
+    scores: [],
+    sources: [{ id: 's1', record_type: 'warn_notice', name: 'Florida WARN' }],
+  }
+  const oregon = buildJobSafetyScoreResults(data, { unlocked: false, stateAbbr: 'OR' })
+  if (oregon.has_records || oregon.record_count !== 0) {
+    throw new Error('Florida WARN must not be reported in Oregon')
+  }
+  const florida = buildJobSafetyScoreResults(data, { unlocked: false, stateAbbr: 'FL' })
+  if (!florida.has_records || florida.record_count !== 1) {
+    throw new Error('Florida WARN should be reported in Florida')
+  }
 })
 
 check('rejects weak entity matches', () => {
