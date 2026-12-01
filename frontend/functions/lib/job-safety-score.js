@@ -10,6 +10,9 @@ import {
   extractAffectedWorkers,
   formatWorkerScale,
 } from './warn-notice.js'
+import { jurisdictionMatchesState } from './contractor-check.js'
+
+export { jurisdictionMatchesState }
 
 export const JOB_SAFETY_FREE_WINDOW_DAYS = 365
 export const JOB_SAFETY_UNLOCK_WINDOW_DAYS = 730
@@ -92,15 +95,6 @@ export function normalizeUsState(value) {
   const entry = Object.entries(US_STATES).find(([, name]) => name.toLowerCase() === raw.toLowerCase())
   if (entry) return { abbr: entry[0], label: entry[1] }
   return { abbr: upper.slice(0, 2), label: raw }
-}
-
-export function jurisdictionMatchesState(jurisdiction, stateAbbr) {
-  const abbr = String(stateAbbr || '').trim().toUpperCase()
-  if (!abbr) return true
-  const text = String(jurisdiction || '').toLowerCase()
-  if (!text) return false
-  const label = US_STATES[abbr]?.toLowerCase() || ''
-  return text.includes(abbr.toLowerCase()) || (label && text.includes(label))
 }
 
 export function isWarnLayoffEvent(event, sourceById) {

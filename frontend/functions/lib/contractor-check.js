@@ -89,13 +89,62 @@ export function normalizeUsState(value) {
   return { abbr: upper.slice(0, 2), label: raw }
 }
 
+const COURT_ID_SUFFIXES = new Set([
+  'D',
+  'B',
+  'ND',
+  'SD',
+  'ED',
+  'WD',
+  'MD',
+  'CD',
+  'NB',
+  'SB',
+  'EB',
+  'WB',
+  'MB',
+  'CB',
+])
+
+function stateCodeFromName(text) {
+  const lower = String(text || '').toLowerCase()
+  let best = null
+  for (const [code, name] of Object.entries(US_STATES)) {
+    const needle = name.toLowerCase()
+    const re = new RegExp(`\\b${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g')
+    let match
+    while ((match = re.exec(lower))) {
+      const end = match.index + needle.length
+      if (!best || end > best.end || (end === best.end && needle.length > best.length)) {
+        best = { code, end, length: needle.length }
+      }
+    }
+  }
+  return best?.code || ''
+}
+
+/**
+ * Match a filing jurisdiction to a US state.
+ * Abbreviations must be their own token or a CourtListener court id (`txsd`, `nysb`).
+ * A substring check treats "co" inside "county" as Colorado and "or" inside "Florida" as Oregon.
+ */
 export function jurisdictionMatchesState(jurisdiction, stateAbbr) {
   const abbr = String(stateAbbr || '').trim().toUpperCase()
   if (!abbr) return true
-  const text = String(jurisdiction || '').toLowerCase()
+  const text = String(jurisdiction || '').trim()
   if (!text) return false
-  const label = US_STATES[abbr]?.toLowerCase() || ''
-  return text.includes(abbr.toLowerCase()) || (label && text.includes(label))
+
+  const named = stateCodeFromName(text)
+  if (named) return named === abbr
+
+  const tokens = text.toUpperCase().split(/[^A-Z0-9]+/).filter(Boolean)
+  if (tokens.includes(abbr)) return true
+  return tokens.some((token) => {
+    if (!token.startsWith(abbr) || token.length <= abbr.length || token.length > abbr.length + 2) {
+      return false
+    }
+    return COURT_ID_SUFFIXES.has(token.slice(abbr.length))
+  })
 }
 
 export function isContractorRelevantEvent(event, sourceById) {
