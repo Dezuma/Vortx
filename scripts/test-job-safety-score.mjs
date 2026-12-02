@@ -97,6 +97,35 @@ check('unlocked result includes summary and source fields', () => {
   if (!result.records[0].summary_preview) throw new Error('expected summary')
 })
 
+check('does not count a Florida WARN for a California company in a California search', () => {
+  const data = {
+    entities: [{ id: 'e1', canonical_name: 'Example Manufacturing LLC', jurisdiction: 'Los Angeles County, CA' }],
+    events: [
+      {
+        id: 'ev-fl',
+        entity_id: 'e1',
+        event_type: 'warn_notice',
+        title: 'WARN notice: Example Manufacturing LLC',
+        summary: 'WARN notice listed 120 affected workers.',
+        source_id: 's1',
+        jurisdiction: 'Miami, Florida',
+        filing_date: '2026-06-30',
+        severity: 80,
+      },
+    ],
+    scores: [],
+    sources: [{ id: 's1', record_type: 'warn_notice', name: 'Florida WARN' }],
+  }
+  const california = buildJobSafetyScoreResults(data, { unlocked: false, stateAbbr: 'CA' })
+  if (california.has_records || california.record_count !== 0) {
+    throw new Error('Florida WARN must not be reported in California')
+  }
+  const florida = buildJobSafetyScoreResults(data, { unlocked: false, stateAbbr: 'FL' })
+  if (!florida.has_records || florida.record_count !== 1) {
+    throw new Error('Florida WARN should be reported in Florida')
+  }
+})
+
 check('rejects weak entity matches', () => {
   const accepted = isJobSafetyMatchAcceptable('State Farm', {
     entity_id: 'x',

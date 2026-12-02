@@ -98,6 +98,46 @@ export function jurisdictionMatchesState(jurisdiction, stateAbbr) {
   return text.includes(abbr.toLowerCase()) || (label && text.includes(label))
 }
 
+/** State named by a jurisdiction string, or '' when the text names none. */
+function explicitStateCode(jurisdiction) {
+  const text = String(jurisdiction || '').trim()
+  if (!text) return ''
+  const lower = text.toLowerCase()
+  let best = null
+  for (const [code, name] of Object.entries(US_STATES)) {
+    const needle = name.toLowerCase()
+    const re = new RegExp(`\\b${needle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`, 'g')
+    let match
+    while ((match = re.exec(lower))) {
+      const end = match.index + needle.length
+      if (!best || end > best.end || (end === best.end && needle.length > best.length)) {
+        best = { code, end, length: needle.length }
+      }
+    }
+  }
+  if (best) return best.code
+
+  const tokens = text.toUpperCase().split(/[^A-Z0-9]+/).filter((token) => US_STATES[token])
+  return tokens.length ? tokens[tokens.length - 1] : ''
+}
+
+/**
+ * Count a filing for the searched state.
+ * When the filing itself names a state, that state wins. The entity's first-seen
+ * jurisdiction must not pull a Texas lien into a California check. Filings that
+ * name no state still follow the entity home jurisdiction.
+ */
+export function filingBelongsToSearchedState(eventJurisdiction, entityJurisdiction, stateAbbr) {
+  const abbr = String(stateAbbr || '').trim().toUpperCase()
+  if (!abbr) return true
+  const eventState = explicitStateCode(eventJurisdiction)
+  if (eventState) return eventState === abbr
+  return (
+    jurisdictionMatchesState(eventJurisdiction, abbr) ||
+    jurisdictionMatchesState(entityJurisdiction, abbr)
+  )
+}
+
 export function isContractorRelevantEvent(event, sourceById) {
   const source = sourceById.get(event?.source_id)
   const blob = `${event?.event_type || ''} ${source?.record_type || ''} ${event?.title || ''} ${event?.summary || ''}`
@@ -214,7 +254,7 @@ export function buildContractorCheckResults(data, { unlocked = false, stateAbbr 
 
   const events = (data.events || [])
     .filter((event) => event.entity_id === entity.id && isContractorRelevantEvent(event, sourceById))
-    .filter((event) => !stateAbbr || jurisdictionMatchesState(event.jurisdiction, stateAbbr) || jurisdictionMatchesState(entity.jurisdiction, stateAbbr))
+    .filter((event) => filingBelongsToSearchedState(event.jurisdiction, entity.jurisdiction, stateAbbr))
     .sort((a, b) => {
       const severity = (Number(b.severity) || 0) - (Number(a.severity) || 0)
       if (severity !== 0) return severity

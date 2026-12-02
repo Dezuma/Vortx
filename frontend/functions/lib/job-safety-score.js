@@ -10,6 +10,7 @@ import {
   extractAffectedWorkers,
   formatWorkerScale,
 } from './warn-notice.js'
+import { filingBelongsToSearchedState } from './contractor-check.js'
 
 export const JOB_SAFETY_FREE_WINDOW_DAYS = 365
 export const JOB_SAFETY_UNLOCK_WINDOW_DAYS = 730
@@ -257,12 +258,7 @@ export function buildJobSafetyScoreResults(data, { unlocked = false, stateAbbr =
 
   const events = (data.events || [])
     .filter((event) => event.entity_id === entity.id && isWarnLayoffEvent(event, sourceById))
-    .filter(
-      (event) =>
-        !stateAbbr ||
-        jurisdictionMatchesState(event.jurisdiction, stateAbbr) ||
-        jurisdictionMatchesState(entity.jurisdiction, stateAbbr),
-    )
+    .filter((event) => filingBelongsToSearchedState(event.jurisdiction, entity.jurisdiction, stateAbbr))
     .sort((a, b) => (Date.parse(b.filing_date || '') || 0) - (Date.parse(a.filing_date || '') || 0))
 
   const records = unlocked

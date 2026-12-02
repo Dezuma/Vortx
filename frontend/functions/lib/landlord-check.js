@@ -7,6 +7,7 @@ import { fetchScanData, formatEventDetail } from './scan-core.js'
 import { parseCompanyNames, scoreEntityCandidates, fetchEntityCandidates } from './entity-match.js'
 import { matchConfidence, normalizeCompanyName } from '../../../worker/match-ticker.js'
 import {
+  filingBelongsToSearchedState,
   jurisdictionMatchesState,
   normalizeUsState,
   relativeRecencyLabel,
@@ -185,12 +186,7 @@ export function buildLandlordCheckResults(data, { unlocked = false, stateAbbr = 
 
   const events = (data.events || [])
     .filter((event) => event.entity_id === entity.id && isLandlordRelevantEvent(event, sourceById))
-    .filter(
-      (event) =>
-        !stateAbbr ||
-        jurisdictionMatchesState(event.jurisdiction, stateAbbr) ||
-        jurisdictionMatchesState(entity.jurisdiction, stateAbbr),
-    )
+    .filter((event) => filingBelongsToSearchedState(event.jurisdiction, entity.jurisdiction, stateAbbr))
     .sort((a, b) => {
       const severity = (Number(b.severity) || 0) - (Number(a.severity) || 0)
       if (severity !== 0) return severity
