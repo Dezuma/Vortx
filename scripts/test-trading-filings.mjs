@@ -12,6 +12,7 @@ import {
   tradingRecordLabel,
 } from '../frontend/functions/lib/trading-filings.js'
 import {
+  enrichForm4EntryFromOwnership,
   indexJsonUrlFromAtomLink,
   ownershipXmlUrlFromIndexHtml,
   parseOwnershipDocument,
@@ -30,14 +31,19 @@ import {
 } from '../frontend/functions/lib/event-evidence.js'
 
 let failed = 0
+const pending = []
 function check(label, fn) {
-  try {
-    fn()
-    console.log(`ok ${label}`)
-  } catch (error) {
-    failed += 1
-    console.error(`fail ${label}:`, error instanceof Error ? error.message : error)
-  }
+  pending.push(
+    Promise.resolve()
+      .then(() => fn())
+      .then(() => {
+        console.log(`ok ${label}`)
+      })
+      .catch((error) => {
+        failed += 1
+        console.error(`fail ${label}:`, error instanceof Error ? error.message : error)
+      }),
+  )
 }
 
 check('parses Form 4 atom titles', () => {
@@ -195,6 +201,61 @@ check('Form 4 ownership XML supplies code/shares/trade date', () => {
   )
   if (mapped.event.trade_date !== '2026-07-22') throw new Error('mapped trade_date missing')
   if (mapped.event.severity < 70) throw new Error('enriched purchase severity too low')
+})
+
+check('joint Form 4 enrichment keeps each reporting owner', async () => {
+  const xml = `<?xml version="1.0"?>
+  <ownershipDocument>
+    <issuer>
+      <issuerCik>0001234567</issuerCik>
+      <issuerName>Example Issuer Inc</issuerName>
+      <issuerTradingSymbol>EXMP</issuerTradingSymbol>
+    </issuer>
+    <reportingOwner>
+      <reportingOwnerId>
+        <rptOwnerCik>0001111111</rptOwnerCik>
+        <rptOwnerName>Jane Executive</rptOwnerName>
+      </reportingOwnerId>
+    </reportingOwner>
+    <reportingOwner>
+      <reportingOwnerId>
+        <rptOwnerCik>0002222222</rptOwnerCik>
+        <rptOwnerName>John Other</rptOwnerName>
+      </reportingOwnerId>
+    </reportingOwner>
+    <nonDerivativeTransaction>
+      <transactionDate><value>2026-07-22</value></transactionDate>
+      <transactionCoding><transactionCode>S</transactionCode></transactionCoding>
+      <transactionAmounts>
+        <transactionShares><value>500</value></transactionShares>
+        <transactionPricePerShare><value>20</value></transactionPricePerShare>
+      </transactionAmounts>
+    </nonDerivativeTransaction>
+  </ownershipDocument>`
+  const parsed = parseOwnershipDocument(xml)
+  if (parsed.owners.length !== 2) throw new Error(`expected 2 owners, got ${parsed.owners.length}`)
+  if (parsed.ownerName) throw new Error('joint filing must not collapse to the first owner')
+  const deps = {
+    requestJson: async () => ({ directory: { item: [{ name: 'wk-form4.xml' }] } }),
+    requestText: async () => xml,
+  }
+  const link = 'https://www.sec.gov/Archives/edgar/data/1234567/0001234567-26-000001-index.htm'
+  const john = await enrichForm4EntryFromOwnership(
+    { companyName: 'John Other', cik: '0002222222', link, filing_date: '2026-07-23' },
+    deps,
+  )
+  if (john.filer !== 'John Other') throw new Error(`john filer rewritten to ${john.filer}`)
+  if (john.ownerCik !== '0002222222') throw new Error(`john cik ${john.ownerCik}`)
+  if (john.transactionCode !== 'S') throw new Error('john lost the sale code')
+  const jane = await enrichForm4EntryFromOwnership(
+    { companyName: 'Jane Executive', cik: '1111111', link, filing_date: '2026-07-23' },
+    deps,
+  )
+  if (jane.filer !== 'Jane Executive') throw new Error(`jane filer rewritten to ${jane.filer}`)
+  if (jane.ownerCik !== '0001111111') throw new Error(`jane cik ${jane.ownerCik}`)
+  const mapped = mapForm4Filing(john, { slug: 'sec-edgar-form4', source_url: 'https://www.sec.gov/' })
+  if (mapped.event.entity_name !== 'John Other') throw new Error(mapped.event.entity_name)
+  if (mapped.event.owner_cik !== '0002222222') throw new Error(String(mapped.event.owner_cik))
 })
 
 check('House Clerk PTR index maps disclosure without inventing ticker', () => {
@@ -423,5 +484,6 @@ check('missing identifiers stay empty and generic desks stay rejected', () => {
   if (rejected) throw new Error(`generic URL leaked: ${rejected}`)
 })
 
+await Promise.all(pending)
 if (failed) process.exit(1)
 console.log('\nAll trading-filings checks passed.')

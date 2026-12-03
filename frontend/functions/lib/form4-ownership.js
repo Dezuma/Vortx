@@ -30,6 +30,46 @@ function dateOnly(value) {
   return m ? m[1] : null
 }
 
+function cikDigits(value) {
+  return String(value || '').replace(/\D/g, '').replace(/^0+/, '')
+}
+
+/** Every reportingOwner block. Joint filings list more than one. */
+export function listReportingOwners(xml) {
+  return [...String(xml || '').matchAll(/<reportingOwner\b[\s\S]*?<\/reportingOwner>/gi)]
+    .map((match) => match[0])
+    .map((block) => {
+      const ownerName = tagValue(block, 'rptOwnerName') || clean(tag(block, 'rptOwnerName'))
+      const ownerCik = (tagValue(block, 'rptOwnerCik') || clean(tag(block, 'rptOwnerCik'))).replace(/\D/g, '')
+      return {
+        ownerName: ownerName || null,
+        ownerCik: ownerCik || null,
+      }
+    })
+    .filter((owner) => owner.ownerName || owner.ownerCik)
+}
+
+/**
+ * Pick the XML reporting owner that this Atom entry refers to.
+ * A joint Form 4 document lists every owner, but each Atom row is one of them.
+ * Returns null when several owners are present and none match this entry.
+ */
+export function selectReportingOwner(owners, entry = {}) {
+  const list = Array.isArray(owners) ? owners : []
+  const want = cikDigits(entry.cik || entry.ownerCik || entry.owner_cik)
+  if (want) {
+    const match = list.find((owner) => cikDigits(owner.ownerCik) === want)
+    if (match) return match
+  }
+  const name = clean(entry.companyName || entry.filer || '').toLowerCase()
+  if (name) {
+    const match = list.find((owner) => clean(owner.ownerName).toLowerCase() === name)
+    if (match) return match
+  }
+  if (list.length === 1) return list[0]
+  return null
+}
+
 export function accessionFromAtomId(id) {
   const m = String(id || '').match(/accession-number=([0-9-]+)/i)
   return m ? m[1] : ''
@@ -68,19 +108,26 @@ export function parseOwnershipDocument(xmlText) {
   if (!/ownershipDocument/i.test(xml)) return null
 
   const issuerBlock = tag(xml, 'issuer')
+  const owners = listReportingOwners(xml)
   const ownerBlock = tag(xml, 'reportingOwner') || tag(xml, 'reportingOwnerId')
   const issuerName = tagValue(issuerBlock, 'issuerName') || clean(tag(issuerBlock, 'issuerName'))
   const issuerCik = tagValue(issuerBlock, 'issuerCik') || clean(tag(issuerBlock, 'issuerCik'))
   const ticker =
     tagValue(issuerBlock, 'issuerTradingSymbol') || clean(tag(issuerBlock, 'issuerTradingSymbol'))
-  const ownerName =
-    tagValue(ownerBlock, 'rptOwnerName') ||
-    clean(tag(ownerBlock, 'rptOwnerName')) ||
-    tagValue(xml, 'rptOwnerName')
-  const ownerCik =
-    tagValue(ownerBlock, 'rptOwnerCik') ||
-    clean(tag(ownerBlock, 'rptOwnerCik')) ||
-    tagValue(xml, 'rptOwnerCik')
+  const soleOwner = owners.length === 1 ? owners[0] : null
+  let ownerName = soleOwner?.ownerName || ''
+  let ownerCik = soleOwner?.ownerCik || ''
+  if (!owners.length) {
+    ownerName =
+      tagValue(ownerBlock, 'rptOwnerName') ||
+      clean(tag(ownerBlock, 'rptOwnerName')) ||
+      tagValue(xml, 'rptOwnerName')
+    ownerCik = (
+      tagValue(ownerBlock, 'rptOwnerCik') ||
+      clean(tag(ownerBlock, 'rptOwnerCik')) ||
+      tagValue(xml, 'rptOwnerCik')
+    ).replace(/\D/g, '')
+  }
 
   const txBlocks = [
     ...String(xml).matchAll(/<nonDerivativeTransaction[\s\S]*?<\/nonDerivativeTransaction>/gi),
@@ -128,6 +175,7 @@ export function parseOwnershipDocument(xmlText) {
     ticker: ticker && ticker !== 'NONE' ? ticker.toUpperCase() : null,
     ownerName: ownerName || null,
     ownerCik: ownerCik || null,
+    owners,
     tradeDate: preferred?.tradeDate || null,
     transactionCode: preferred?.code || null,
     shares: preferred?.shares ?? null,
@@ -210,10 +258,16 @@ export async function enrichForm4EntryFromOwnership(entry, deps) {
   const parsed = parseOwnershipDocument(xml)
   if (!parsed) return entry
 
+  const owner = selectReportingOwner(parsed.owners, entry)
+  const atomCik = String(entry?.cik || '').replace(/\D/g, '')
+  const atomIsOwner = cikDigits(atomCik) && cikDigits(atomCik) !== cikDigits(parsed.issuerCik)
+  const ownerCik = owner?.ownerCik || (atomIsOwner ? atomCik : null)
+  const ownerName = owner?.ownerName || null
+
   return {
     ...entry,
-    companyName: parsed.ownerName || entry.companyName,
-    filer: parsed.ownerName || entry.filer || entry.companyName,
+    companyName: ownerName || entry.companyName,
+    filer: ownerName || entry.filer || entry.companyName,
     issuer: parsed.issuerName || entry.issuer || '',
     ticker: parsed.ticker || entry.ticker || '',
     transactionCode: parsed.transactionCode || entry.transactionCode || '',
@@ -221,8 +275,8 @@ export async function enrichForm4EntryFromOwnership(entry, deps) {
     shares: parsed.shares ?? entry.shares ?? null,
     trade_date: parsed.tradeDate || entry.trade_date || null,
     filing_date: entry.filing_date || parsed.tradeDate || null,
-    issuerCik: parsed.issuerCik,
-    ownerCik: parsed.ownerCik,
+    issuerCik: parsed.issuerCik || entry.issuerCik || null,
+    ownerCik,
     ownership_enriched: true,
     ownership_tx_count: parsed.transactionCount,
     ownership_xml_url: xmlUrl,
