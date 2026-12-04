@@ -66,3 +66,30 @@ export async function resolveLinkedIssuerEntity(env, supabaseRest, filerEntityId
     ? { issuer_entity_id: null, ticker: ticker || null, issuer_name: issuerLabel || null }
     : null
 }
+
+/**
+ * Drop a filer from a desk watchlist and forget that filer's issuer link.
+ * An issuer starred on its own stays a member. Issuer links are metadata for
+ * alerts; they are not a second membership to delete.
+ * @param {Iterable<string>} memberIds
+ * @param {Record<string, string>} autoIssuers
+ * @param {string} entityId
+ */
+export function membersAfterUnstar(memberIds, autoIssuers, entityId) {
+  const filerId = String(entityId || '').trim()
+  const nextMembers = []
+  const seen = new Set()
+  for (const id of memberIds || []) {
+    const value = String(id || '').trim()
+    if (!value || value === filerId || seen.has(value)) continue
+    seen.add(value)
+    nextMembers.push(value)
+  }
+  const nextIssuers = {}
+  for (const [filer, issuer] of Object.entries(autoIssuers || {})) {
+    if (String(filer) === filerId) continue
+    const issuerId = String(issuer || '').trim()
+    if (issuerId) nextIssuers[filer] = issuerId
+  }
+  return { memberIds: nextMembers, autoIssuers: nextIssuers }
+}
