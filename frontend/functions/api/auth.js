@@ -32,6 +32,7 @@ import {
   urgencyLabel,
 } from '../lib/event-evidence.js'
 import { entitlementForPlan } from '../lib/plan-entitlements.js'
+import { membersAfterUnstar } from '../lib/watchlist-issuer-link.js'
 import { blindSpotScanSummary } from '../lib/scan-core.js'
 import { getSupabasePublishableKey, getSupabaseServiceRoleKey, getSupabaseUrl } from '../lib/worker-env.js'
 import {
@@ -1541,22 +1542,19 @@ export async function onCustomerWatchlistStar({ request, env }) {
       : {}
 
     if (starred) {
-      await supabaseRest(
-        env,
-        `entity_watchlist_members?watchlist_id=eq.${encodeURIComponent(deskList.id)}&entity_id=eq.${encodeURIComponent(entityId)}`,
-        { method: 'DELETE' },
-      )
-      memberIds.delete(entityId)
-      const autoIssuerForFiler = String(autoIssuers[entityId] || '').trim()
-      if (autoIssuerForFiler && memberIds.has(autoIssuerForFiler)) {
+      const kept = membersAfterUnstar(memberIds, autoIssuers, entityId)
+      const removed = [...memberIds].filter((id) => !kept.memberIds.includes(id))
+      for (const id of removed) {
         await supabaseRest(
           env,
-          `entity_watchlist_members?watchlist_id=eq.${encodeURIComponent(deskList.id)}&entity_id=eq.${encodeURIComponent(autoIssuerForFiler)}`,
+          `entity_watchlist_members?watchlist_id=eq.${encodeURIComponent(deskList.id)}&entity_id=eq.${encodeURIComponent(id)}`,
           { method: 'DELETE' },
-        ).catch(() => null)
-        memberIds.delete(autoIssuerForFiler)
+        )
       }
-      delete autoIssuers[entityId]
+      memberIds.clear()
+      for (const id of kept.memberIds) memberIds.add(id)
+      for (const key of Object.keys(autoIssuers)) delete autoIssuers[key]
+      Object.assign(autoIssuers, kept.autoIssuers)
     } else {
       await supabaseRest(env, 'entity_watchlist_members', {
         method: 'POST',
