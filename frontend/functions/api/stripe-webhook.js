@@ -24,6 +24,26 @@ const PLAN_BY_PRICE_ENV = {
 
 const ONE_TIME_UNLOCK_PLANS = new Set(['contractor_unlock', 'job_safety_unlock', 'landlord_unlock'])
 
+/**
+ * Profile status for a Stripe subscription object.
+ * Returns null when the event must not change access.
+ * `incomplete` is the status Checkout uses before payment succeeds, and Stripe
+ * can deliver that `customer.subscription.created` event after a later
+ * `customer.subscription.updated` (active/trialing) has already been applied.
+ * Mapping it to canceled revokes the subscription the customer just paid for.
+ * `paused` is not a cancellation either.
+ */
+export function profileStatusFromStripeSubscription(status) {
+  const value = String(status || '').trim().toLowerCase()
+  if (value === 'active') return 'active'
+  if (value === 'trialing') return 'trialing'
+  if (value === 'past_due') return 'past_due'
+  if (value === 'canceled' || value === 'cancelled' || value === 'unpaid' || value === 'incomplete_expired') {
+    return 'canceled'
+  }
+  return null
+}
+
 function planFromEnvPrice(env, priceId) {
   for (const [key, plan] of Object.entries(PLAN_BY_PRICE_ENV)) {
     if (String(env[key] || '').trim() === priceId) return plan
@@ -229,15 +249,9 @@ export async function onRequestPost({ request, env }) {
 
     if (type === 'customer.subscription.updated' || type === 'customer.subscription.created') {
       const email = await resolveSubscriberEmail(env, object)
-      const status = object.status === 'active'
-        ? 'active'
-        : object.status === 'trialing'
-          ? 'trialing'
-          : object.status === 'past_due'
-            ? 'past_due'
-            : 'canceled'
+      const status = profileStatusFromStripeSubscription(object.status)
       const plan = String(object.metadata?.plan || planFromEnvPrice(env, object.items?.data?.[0]?.price?.id || ''))
-      if (email) {
+      if (email && status) {
         await supabaseRest(env, `app_profiles?email=eq.${encodeURIComponent(email.toLowerCase())}`, {
           method: 'PATCH',
           body: JSON.stringify({
