@@ -8,8 +8,11 @@ import { sendWatchlistTradeAlertEmail } from './transactional-email.js'
 import { recordMarketingStep } from '../api/marketing-track.js'
 
 const LOOKBACK_HOURS = 18
-const MAX_EVENTS_PER_RUN = 80
+/** Page size for the lookback scan. One ingest hour can insert more Form 4 + 13F rows than a single page. */
+const EVENT_PAGE_SIZE = 200
+const MAX_EVENT_PAGES = 20
 const MAX_SENDS_PER_RUN = 80
+const IN_FILTER_CHUNK = 40
 /** past_due: keep alerts for this grace window, then skip. */
 const PAST_DUE_GRACE_HOURS = 72
 
@@ -25,6 +28,45 @@ const PLAN_ALERT_LIMITS = {
 
 function isoHoursAgo(hours) {
   return new Date(Date.now() - hours * 3600 * 1000).toISOString()
+}
+
+/**
+ * PostgREST `in.()` filters go in the URL. Chunk ids so a full lookback scan
+ * cannot exceed typical URL limits and drop the rest of the query.
+ */
+async function fetchInFilter(env, supabaseRest, queryPrefix, ids) {
+  const unique = [...new Set((ids || []).map((id) => String(id || '').trim()).filter(Boolean))]
+  const rows = []
+  for (let index = 0; index < unique.length; index += IN_FILTER_CHUNK) {
+    const chunk = unique.slice(index, index + IN_FILTER_CHUNK)
+    const batch = await supabaseRest(
+      env,
+      `${queryPrefix}(${chunk.map((id) => encodeURIComponent(id)).join(',')})`,
+    )
+    if (Array.isArray(batch)) rows.push(...batch)
+  }
+  return rows
+}
+
+/**
+ * Every trading filing in the lookback window, newest first.
+ * A single page equal to the send cap hides the rest: Form 4 rows are inserted
+ * before 13F and House PTR rows, so they fall out of `limit=80` and are never retried.
+ */
+async function fetchTradingEventsInLookback(env, supabaseRest) {
+  const since = encodeURIComponent(isoHoursAgo(LOOKBACK_HOURS))
+  const events = []
+  for (let page = 0; page < MAX_EVENT_PAGES; page += 1) {
+    const offset = page * EVENT_PAGE_SIZE
+    const batch = await supabaseRest(
+      env,
+      `legal_events?select=id,entity_id,event_type,title,summary,filing_date,created_at,updated_at&event_type=in.(form_4,congress_trade,institutional_13f)&created_at=gte.${since}&order=created_at.desc,id.desc&limit=${EVENT_PAGE_SIZE}&offset=${offset}`,
+    )
+    const rows = Array.isArray(batch) ? batch : []
+    events.push(...rows)
+    if (rows.length < EVENT_PAGE_SIZE) return { events, truncated: false }
+  }
+  return { events, truncated: true }
 }
 
 function monthStartIso() {
@@ -162,10 +204,13 @@ export async function runWatchlistAlertJob(env, supabaseRest, { dryRun = false }
 
   let events = []
   try {
-    events = await supabaseRest(
-      env,
-      `legal_events?select=id,entity_id,event_type,title,summary,filing_date,created_at,updated_at&event_type=in.(form_4,congress_trade,institutional_13f)&created_at=gte.${encodeURIComponent(isoHoursAgo(LOOKBACK_HOURS))}&order=created_at.desc&limit=${MAX_EVENTS_PER_RUN}`,
-    )
+    const loaded = await fetchTradingEventsInLookback(env, supabaseRest)
+    events = loaded.events
+    if (loaded.truncated) {
+      result.errors.push(
+        `alert_scan_truncated:lookback_exceeded_${MAX_EVENT_PAGES * EVENT_PAGE_SIZE}`,
+      )
+    }
   } catch (error) {
     result.ok = false
     result.errors.push(error instanceof Error ? error.message : String(error))
@@ -179,9 +224,11 @@ export async function runWatchlistAlertJob(env, supabaseRest, { dryRun = false }
   const entityIds = [...new Set(events.map((e) => e.entity_id))]
   let members = []
   try {
-    members = await supabaseRest(
+    members = await fetchInFilter(
       env,
-      `entity_watchlist_members?select=watchlist_id,entity_id,created_at&entity_id=in.(${entityIds.map((id) => encodeURIComponent(id)).join(',')})`,
+      supabaseRest,
+      'entity_watchlist_members?select=watchlist_id,entity_id,created_at&entity_id=in.',
+      entityIds,
     )
   } catch (error) {
     result.ok = false
@@ -197,9 +244,11 @@ export async function runWatchlistAlertJob(env, supabaseRest, { dryRun = false }
   let watchlists = []
   if (watchlistIds.length) {
     try {
-      watchlists = await supabaseRest(
+      watchlists = await fetchInFilter(
         env,
-        `entity_watchlists?select=id,user_id,metadata&id=in.(${watchlistIds.map((id) => encodeURIComponent(id)).join(',')})`,
+        supabaseRest,
+        'entity_watchlists?select=id,user_id,metadata&id=in.',
+        watchlistIds,
       )
     } catch (error) {
       result.ok = false
@@ -245,9 +294,11 @@ export async function runWatchlistAlertJob(env, supabaseRest, { dryRun = false }
       .filter((id) => !(watchlists || []).some((w) => w.id === id))
     if (missingWl.length) {
       try {
-        const extra = await supabaseRest(
+        const extra = await fetchInFilter(
           env,
-          `entity_watchlists?select=id,user_id,metadata&id=in.(${[...new Set(missingWl)].map((id) => encodeURIComponent(id)).join(',')})`,
+          supabaseRest,
+          'entity_watchlists?select=id,user_id,metadata&id=in.',
+          missingWl,
         )
         watchlists = [...(watchlists || []), ...(extra || [])]
       } catch {
@@ -264,9 +315,11 @@ export async function runWatchlistAlertJob(env, supabaseRest, { dryRun = false }
 
   let profiles = []
   try {
-    profiles = await supabaseRest(
+    profiles = await fetchInFilter(
       env,
-      `app_profiles?select=user_id,email,plan,role,subscription_status,updated_at&user_id=in.(${userIds.map((id) => encodeURIComponent(id)).join(',')})`,
+      supabaseRest,
+      'app_profiles?select=user_id,email,plan,role,subscription_status,updated_at&user_id=in.',
+      userIds,
     )
   } catch (error) {
     result.ok = false
@@ -283,9 +336,11 @@ export async function runWatchlistAlertJob(env, supabaseRest, { dryRun = false }
 
   let entities = []
   try {
-    entities = await supabaseRest(
+    entities = await fetchInFilter(
       env,
-      `entities?select=id,canonical_name&id=in.(${entityIds.map((id) => encodeURIComponent(id)).join(',')})`,
+      supabaseRest,
+      'entities?select=id,canonical_name&id=in.',
+      entityIds,
     )
   } catch {
     entities = []
