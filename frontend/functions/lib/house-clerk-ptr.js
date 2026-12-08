@@ -129,3 +129,30 @@ export async function fetchHouseClerkPtrIndex(source, { requestBytes, years } = 
   )
   return mapped
 }
+
+/**
+ * Pick the next House PTR ingest batch.
+ * The Clerk year ZIP is the full index, not a rolling feed. Always taking the
+ * newest N rows leaves every older periodic report unstored. Prefer rows whose
+ * source_record_id is not in `storedIds` (newest first). When fewer than
+ * `batchSize` are new, fill the rest with the newest already stored rows so
+ * recent amendments still refresh.
+ * @param {object[]} mapped Newest-first mapped PTR records.
+ * @param {Iterable<string>} storedIds source_record_id values already in raw_records.
+ * @param {number} batchSize Maximum rows to return.
+ * @returns {object[]}
+ */
+export function selectHousePtrIngestBatch(mapped, storedIds, batchSize = 80) {
+  const limit = Math.max(1, Math.min(500, Number(batchSize) || 80))
+  const stored = storedIds instanceof Set ? storedIds : new Set(storedIds || [])
+  const fresh = []
+  const seen = []
+  for (const record of mapped || []) {
+    const id = String(record?.raw?.source_record_id || '')
+    if (!id) continue
+    if (stored.has(id)) seen.push(record)
+    else fresh.push(record)
+  }
+  if (fresh.length >= limit) return fresh.slice(0, limit)
+  return fresh.concat(seen.slice(0, limit - fresh.length))
+}
