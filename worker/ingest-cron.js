@@ -20,7 +20,10 @@ import {
   parseEdgarAtomEntries,
 } from '../frontend/functions/lib/trading-filings.js'
 import { enrichForm4EntryFromOwnership } from '../frontend/functions/lib/form4-ownership.js'
-import { fetchHouseClerkPtrIndex } from '../frontend/functions/lib/house-clerk-ptr.js'
+import {
+  fetchHouseClerkPtrIndex,
+  selectHousePtrIngestBatch,
+} from '../frontend/functions/lib/house-clerk-ptr.js'
 
 const SOURCES = [
   {
@@ -1018,7 +1021,27 @@ async function fetchSecEdgar13f(source, env) {
   )
 }
 
-async function fetchHouseClerkPtr(source) {
+async function storedHousePtrIds(env) {
+  const stored = new Set()
+  const pageSize = 1000
+  for (let offset = 0; offset < 30000; offset += pageSize) {
+    const rows = await supabaseRequest(
+      env,
+      'GET',
+      'raw_records',
+      undefined,
+      `select=source_record_id&source_record_id=like.${encodeURIComponent('house-ptr:*')}&order=source_record_id.asc&limit=${pageSize}&offset=${offset}`,
+    )
+    for (const row of rows || []) {
+      const id = String(row?.source_record_id || '')
+      if (id) stored.add(id)
+    }
+    if (!rows || rows.length < pageSize) break
+  }
+  return stored
+}
+
+async function fetchHouseClerkPtr(source, env) {
   const mapped = await fetchHouseClerkPtrIndex(source, { requestBytes })
   if (!mapped.length) {
     throw new Error(
@@ -1026,7 +1049,15 @@ async function fetchHouseClerkPtr(source) {
     )
   }
   const batchSize = Math.min(Number(source.batch_size) || 80, 120)
-  return mapped.slice(0, batchSize)
+  try {
+    const stored = await storedHousePtrIds(env)
+    return selectHousePtrIngestBatch(mapped, stored, batchSize)
+  } catch (error) {
+    console.warn('house_ptr_backlog_lookup_failed', {
+      error: error instanceof Error ? error.message : String(error),
+    })
+    return mapped.slice(0, batchSize)
+  }
 }
 
 async function fetchSenateStockActEfd(source) {
@@ -1096,7 +1127,7 @@ async function runSource(env, source, tickerCache) {
       source.adapter_kind === 'house_clerk_ptr_index' ||
       source.adapter_kind === 'house_stock_act_ptr'
     ) {
-      records = await fetchHouseClerkPtr(source)
+      records = await fetchHouseClerkPtr(source, env)
     } else if (source.adapter_kind === 'senate_stock_act_efd') {
       records = await fetchSenateStockActEfd(source)
     } else if (source.adapter_kind === 'courtlistener_dockets') {

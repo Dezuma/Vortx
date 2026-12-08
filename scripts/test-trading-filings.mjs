@@ -17,7 +17,10 @@ import {
   parseOwnershipDocument,
   pickOwnershipXmlName,
 } from '../frontend/functions/lib/form4-ownership.js'
-import { mapHouseClerkPtrRow } from '../frontend/functions/lib/house-clerk-ptr.js'
+import {
+  mapHouseClerkPtrRow,
+  selectHousePtrIngestBatch,
+} from '../frontend/functions/lib/house-clerk-ptr.js'
 import {
   attachFilingIdentifiers,
   cikFromSourceValue,
@@ -215,6 +218,34 @@ check('House Clerk PTR index maps disclosure without inventing ticker', () => {
   if (record.event.trade_date != null) throw new Error('invented trade_date')
   if (!String(record.event.evidence_url).includes('20012345.pdf')) throw new Error('bad pdf url')
   if (record.event.severity > 70) throw new Error(`ptr index severity too high: ${record.event.severity}`)
+})
+
+check('House PTR ingest keeps going past the newest stored page', () => {
+  const mapped = Array.from({ length: 495 }, (_, index) => ({
+    raw: { source_record_id: `house-ptr:2026:${1000 + index}` },
+    event: { filing_date: `2026-12-${String((index % 28) + 1).padStart(2, '0')}` },
+  }))
+  const stored = mapped.slice(0, 80).map((row) => row.raw.source_record_id)
+  const batch = selectHousePtrIngestBatch(mapped, stored, 80)
+  if (batch.length !== 80) throw new Error(`expected 80, got ${batch.length}`)
+  if (batch[0].raw.source_record_id !== 'house-ptr:2026:1080') {
+    throw new Error(`expected next unstored id, got ${batch[0].raw.source_record_id}`)
+  }
+  if (batch.some((row) => stored.includes(row.raw.source_record_id))) {
+    throw new Error('backlog batch included an already stored disclosure')
+  }
+  const caughtUp = selectHousePtrIngestBatch(
+    mapped,
+    mapped.map((row) => row.raw.source_record_id),
+    80,
+  )
+  if (caughtUp[0].raw.source_record_id !== mapped[0].raw.source_record_id) {
+    throw new Error('caught-up batch should refresh the newest stored disclosures')
+  }
+  const emptyStore = selectHousePtrIngestBatch(mapped, [], 80)
+  if (emptyStore[0].raw.source_record_id !== mapped[0].raw.source_record_id) {
+    throw new Error('empty store should still take the newest page first')
+  }
 })
 
 check('Form 4 without code stays below fake HOT severity', () => {
