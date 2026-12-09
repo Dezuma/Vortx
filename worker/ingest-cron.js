@@ -7,10 +7,14 @@ import {
   warnSeverityFromWorkers,
 } from '../frontend/functions/lib/warn-notice.js'
 import {
+  isPositionalWarnRecordId,
   mapCaliforniaWarnRows,
   mapIllinoisWarnRows,
   mapNewYorkWarnRows,
   parseCsvRows,
+  sodaWarnPageParams,
+  warnPublicLookbackCutoff,
+  warnSourceRecordId,
 } from '../frontend/functions/lib/warn-ingest.js'
 import { parseCaliforniaWarnXlsx } from '../frontend/functions/lib/warn-xlsx.js'
 import {
@@ -86,7 +90,8 @@ const SOURCES = [
     terms_status: 'approved',
     source_url: 'https://data.austintexas.gov/resource/8w53-c4f6.json',
     adapter_kind: 'warn_public',
-    params: { $limit: '250', $order: 'wfdd_received_date DESC' },
+    warn_date_field: 'wfdd_received_date',
+    params: { $select: ':*,*', $order: 'wfdd_received_date DESC' },
     fallback_params: { $limit: '250', $order: 'notice_date DESC' },
   },
   {
@@ -634,11 +639,51 @@ async function fetchWarnNewYork(source) {
   return mapNewYorkWarnRows(rows, source)
 }
 
-async function fetchWarn(source) {
-  let rows = await requestJson(`${source.source_url}?${qs(source.params)}`)
-  if ((!rows || !rows.length) && source.fallback_params) {
-    rows = await requestJson(`${source.source_url}?${qs(source.fallback_params)}`)
+async function loadWarnPublicRows(source) {
+  const dateField = String(source.warn_date_field || '').trim()
+  if (!dateField) {
+    let rows = await requestJson(`${source.source_url}?${qs(source.params)}`)
+    if ((!rows || !rows.length) && source.fallback_params) {
+      rows = await requestJson(`${source.source_url}?${qs(source.fallback_params)}`)
+    }
+    return Array.isArray(rows) ? rows : []
   }
+
+  const cutoff = warnPublicLookbackCutoff()
+  const pageSize = 1000
+  const rows = []
+  for (let offset = 0; offset < 20000; offset += pageSize) {
+    const params = sodaWarnPageParams(source.params, {
+      offset,
+      pageSize,
+      dateField,
+      cutoff,
+    })
+    let page
+    try {
+      page = await requestJson(`${source.source_url}?${qs(params)}`)
+    } catch (error) {
+      if (offset === 0 && source.fallback_params) {
+        const fallback = await requestJson(`${source.source_url}?${qs(source.fallback_params)}`)
+        return Array.isArray(fallback) ? fallback : []
+      }
+      throw error
+    }
+    if (!Array.isArray(page) || !page.length) {
+      if (offset === 0 && source.fallback_params) {
+        const fallback = await requestJson(`${source.source_url}?${qs(source.fallback_params)}`)
+        return Array.isArray(fallback) ? fallback : []
+      }
+      break
+    }
+    rows.push(...page)
+    if (page.length < pageSize) break
+  }
+  return rows
+}
+
+async function fetchWarn(source) {
+  const rows = await loadWarnPublicRows(source)
   if (!Array.isArray(rows)) return []
 
   return rows.map((row, index) => {
@@ -668,7 +713,9 @@ async function fetchWarn(source) {
     const effectiveDate = parseDate(first(row, ['layoff_date', 'Layoff Date', 'effective_date', 'closure_date']))
     const filingDate = noticeDate || effectiveDate
     const jurisdiction = buildWarnJurisdiction({ city, county, state, fallback: source.jurisdiction })
-    const sourceRecordId = first(row, ['notice_id', 'id', 'record_id', 'warn', 'WARN#'], `${source.slug}-${index + 1}`)
+    const sourceRecordId = source.warn_date_field
+      ? warnSourceRecordId(source, row, index)
+      : first(row, ['notice_id', 'id', 'record_id', 'warn', 'WARN#'], `${source.slug}-${index + 1}`)
     const severity = warnSeverityFromWorkers(workers)
     const confidence = warnConfidenceFromWorkers(workers)
 
@@ -1076,6 +1123,44 @@ async function fetchSenateStockActEfd(source) {
   )
 }
 
+async function retirePositionalWarnRecords(env, slug) {
+  const listed = await supabaseRequest(
+    env,
+    'GET',
+    'raw_records',
+    undefined,
+    qs({
+      select: 'id,source_record_id',
+      source_record_id: `like.${slug}-*`,
+      limit: '500',
+    }),
+  )
+  const positional = (listed || []).filter((row) => isPositionalWarnRecordId(slug, row.source_record_id))
+  if (!positional.length) return { retired: 0 }
+
+  const rawIds = positional.map((row) => row.id).filter(Boolean)
+  const events = await supabaseRequest(
+    env,
+    'GET',
+    'legal_events',
+    undefined,
+    qs({
+      select: 'id',
+      raw_record_id: `in.(${rawIds.join(',')})`,
+      limit: '500',
+    }),
+  )
+  const eventIds = (events || []).map((row) => row.id).filter(Boolean)
+  if (eventIds.length) {
+    const eventFilter = `in.(${eventIds.join(',')})`
+    await supabaseRequest(env, 'PATCH', 'case_stories', { event_id: null }, qs({ event_id: eventFilter }))
+    await supabaseRequest(env, 'DELETE', 'event_evidence', undefined, qs({ event_id: eventFilter })).catch(() => [])
+    await supabaseRequest(env, 'DELETE', 'legal_events', undefined, qs({ id: eventFilter }))
+  }
+  await supabaseRequest(env, 'DELETE', 'raw_records', undefined, qs({ id: `in.(${rawIds.join(',')})` }))
+  return { retired: positional.length }
+}
+
 async function runSource(env, source, tickerCache) {
   let records = []
   let fetchError = null
@@ -1142,6 +1227,16 @@ async function runSource(env, source, tickerCache) {
     source: sourceRow(source, env, { ok: true, recordCount: records.length }),
     records,
   })
+  if (source.slug === 'texas-warn-notices') {
+    try {
+      await retirePositionalWarnRecords(env, source.slug)
+    } catch (error) {
+      console.warn(
+        'positional_warn_retire_failed',
+        error instanceof Error ? error.message : String(error),
+      )
+    }
+  }
   await enrichTickersForRecords(env, records, tickerCache)
   return result
 }
