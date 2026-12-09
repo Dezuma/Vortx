@@ -1,5 +1,7 @@
 /**
  * Map normalized WARN rows from state adapters into ingest record shape.
+ * The paid job-safety unlock looks back this many days. A newest-N cap shorter
+ * than that window never stores the older notices inside it.
  */
 
 import {
@@ -10,6 +12,74 @@ import {
   warnConfidenceFromWorkers,
   warnSeverityFromWorkers,
 } from './warn-notice.js'
+export const WARN_PUBLIC_LOOKBACK_DAYS = 730
+
+export function warnPublicLookbackCutoff(now = new Date(), days = WARN_PUBLIC_LOOKBACK_DAYS) {
+  const date = new Date(now.getTime())
+  const span = Number(days)
+  date.setUTCDate(date.getUTCDate() - (Number.isFinite(span) ? span : WARN_PUBLIC_LOOKBACK_DAYS))
+  return date.toISOString().slice(0, 10)
+}
+
+/**
+ * One Socrata page for a public WARN feed. When a date field is set, keep every
+ * row inside the lookback instead of a fixed newest-N slice.
+ */
+export function sodaWarnPageParams(
+  params,
+  { offset = 0, pageSize = 1000, dateField = '', cutoff = '' } = {},
+) {
+  const next = { ...(params || {}) }
+  const limit = Math.min(Math.max(Number(pageSize) || Number(next.$limit) || 1000, 1), 5000)
+  next.$limit = String(limit)
+  next.$offset = String(Math.max(0, Number(offset) || 0))
+  const field = String(dateField || '').trim()
+  const day = String(cutoff || '').trim()
+  if (/^[A-Za-z_][A-Za-z0-9_]*$/.test(field) && /^\d{4}-\d{2}-\d{2}$/.test(day)) {
+    const clause = `${field} >= '${day}'`
+    const existing = String(next.$where || '').trim()
+    next.$where = existing ? `(${existing}) AND (${clause})` : clause
+  }
+  return next
+}
+
+/** True for index fallbacks such as `texas-warn-notices-12`, not stable Socrata keys. */
+export function isPositionalWarnRecordId(slug, sourceRecordId) {
+  const prefix = String(slug || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  if (!prefix) return false
+  return new RegExp(`^${prefix}-\\d+$`).test(String(sourceRecordId || ''))
+}
+
+/**
+ * Stable raw-record key. Socrata `:id` survives new filings; a position in the
+ * newest-N array does not, and the next ingest would rewrite that slot.
+ */
+export function warnSourceRecordId(source, row, index = 0) {
+  const sodaId = String(row?.[':id'] || '').trim()
+  if (sodaId) return `socrata:${sodaId}`
+  for (const key of ['notice_id', 'id', 'record_id', 'warn', 'WARN#']) {
+    const value = String(row?.[key] || '').trim()
+    if (value) return value
+  }
+  const stable = [
+    row?.job_site_name,
+    row?.company_name,
+    row?.company,
+    row?.wfdd_received_date,
+    row?.notice_date,
+    row?.received_date,
+    row?.layoff_date,
+    row?.city_name,
+    row?.city,
+    row?.county_name,
+    row?.total_layoff_number,
+    row?.employees_affected,
+  ]
+    .map((value) => String(value || '').trim())
+    .filter(Boolean)
+  if (stable.length >= 2) return `${source?.slug || 'warn'}:${stable.join('|')}`.slice(0, 240)
+  return `${source?.slug || 'warn'}-${index + 1}`
+}
 
 export function mapWarnIngestRecord({
   source,
