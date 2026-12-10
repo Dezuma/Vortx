@@ -203,13 +203,21 @@ export function mapCaliforniaWarnRows(rows, source) {
 
 export function mapIllinoisWarnRows(rows, source) {
   return rows.map((row, index) => {
-    const entity = row.LocationName || row.OrganizationName || `WARN entity ${index + 1}`
+    const location = String(row.LocationName || '').trim()
+    const organization = String(row.OrganizationName || '').trim()
+    // OrganizationName is the employer on the Illinois notice. LocationName is the
+    // worksite label and can name a different company than the one that filed.
+    const entity = organization || location || `WARN entity ${index + 1}`
     const workersRaw = row.LayoffCount ?? row.EmployeeCount
     const city = row.City
     const county = null
     const noticeDate = String(row.InitialReportDate || row.WarnNoticeDate || '').slice(0, 10)
     const effectiveDate = String(row.ExpectedLayoff || row.FirstLayoffDate || '').slice(0, 10)
-    const layoffType = [row.Reason, row.LayoffType, row.IndustryName].filter(Boolean).join('; ')
+    const worksite =
+      location && organization && location.toLowerCase() !== organization.toLowerCase()
+        ? `Worksite: ${location}`
+        : ''
+    const layoffType = [worksite, row.Reason, row.LayoffType, row.IndustryName].filter(Boolean).join('; ')
     const recordKey = row.IebsId || row.DOLRapidResponseId || row.Id
 
     return mapWarnIngestRecord({

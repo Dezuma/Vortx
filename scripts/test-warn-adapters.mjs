@@ -79,6 +79,45 @@ await check('maps illinois warn api rows', async () => {
     throw new Error(`unexpected id ${mapped[0].raw.source_record_id}`)
   }
   if (mapped[0].event.filing_date !== '2026-07-07') throw new Error(mapped[0].event.filing_date)
+  if (mapped[0].event.entity_name !== 'Eurofins Environment Testing North Central, LLC') {
+    throw new Error(mapped[0].event.entity_name)
+  }
+})
+
+await check('stores Illinois WARN on the employer when the worksite label differs', async () => {
+  const mapped = mapIllinoisWarnRows(
+    [
+      {
+        Id: 8801,
+        IebsId: '20260630004',
+        LocationName: 'Sunrise Transportation (Rockford Public Schools)',
+        OrganizationName: 'Sunset Transportation',
+        City: 'Rockford',
+        State: 'IL',
+        InitialReportDate: '2026-06-30T00:00:00',
+        ExpectedLayoff: '2026-08-28T00:00:00',
+        LayoffCount: 204,
+        Reason: 'Mass Layoff',
+        LayoffType: 'State',
+        IndustryName: 'Transportation',
+      },
+    ],
+    {
+      slug: 'illinois-warn-notices',
+      jurisdiction: 'IL',
+      source_url: 'https://apps.illinoisworknet.com/iebs/api/public/searchWarn',
+    },
+  )
+  const event = mapped[0].event
+  if (event.entity_name !== 'Sunset Transportation') throw new Error(event.entity_name)
+  if (!event.summary.includes('Worksite: Sunrise Transportation (Rockford Public Schools)')) {
+    throw new Error(event.summary)
+  }
+  if (!event.title.startsWith('Sunset Transportation filed a WARN notice')) throw new Error(event.title)
+  if (event.amount !== 204) throw new Error(String(event.amount))
+  if (mapped[0].raw.source_record_id !== 'il-warn-20260630004') {
+    throw new Error(mapped[0].raw.source_record_id)
+  }
 })
 
 if (failed) process.exit(1)
