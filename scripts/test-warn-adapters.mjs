@@ -38,6 +38,45 @@ await check('parses california warn xlsx fixture', async () => {
   if (!mapped[0].event.entity_name) throw new Error('missing mapped entity')
 })
 
+await check('keeps separate california worksites that share a record key', async () => {
+  const source = {
+    slug: 'california-warn-notices',
+    jurisdiction: 'CA',
+    source_url: 'https://edd.ca.gov/siteassets/files/jobs_and_training/warn/warn_report.xlsx',
+  }
+  const row = (address) => ({
+    county: 'Alameda County',
+    notice_date: '2023-08-10',
+    effective_date: '2023-10-01',
+    company: 'Example Health',
+    layoff_type: 'Layoff Permanent',
+    workers: '1',
+    address,
+  })
+  const mapped = mapCaliforniaWarnRows(
+    [
+      row('100 First St Oakland CA 94607'),
+      row('200 Second St Berkeley CA 94704'),
+      row('300 Third St Fremont CA 94538'),
+    ],
+    source,
+  )
+  const ids = mapped.map((record) => record.raw.source_record_id)
+  if (new Set(ids).size !== 3) throw new Error(`collapsed worksites: ${ids.join(' | ')}`)
+  const legacyId = 'ca-warn-Alameda-County-2023-08-10-Example-Health-1'
+  if (ids[2] !== legacyId) throw new Error(`last worksite should keep legacy id, got ${ids[2]}`)
+  if (ids[0] === legacyId || ids[1] === legacyId) throw new Error('earlier worksite reused the stored id')
+  const again = mapCaliforniaWarnRows(
+    [
+      row('100 First St Oakland CA 94607'),
+      row('200 Second St Berkeley CA 94704'),
+      row('300 Third St Fremont CA 94538'),
+    ],
+    source,
+  ).map((record) => record.raw.source_record_id)
+  if (again.join('\n') !== ids.join('\n')) throw new Error('worksite ids changed on a second pass')
+})
+
 await check('parses new york warn csv fixture', async () => {
   const text = readFileSync(new URL('../test/fixtures/ny-warn-sample.csv', import.meta.url), 'utf8')
   const rows = parseCsvRows(text)

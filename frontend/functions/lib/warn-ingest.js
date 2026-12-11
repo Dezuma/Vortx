@@ -135,6 +135,54 @@ function parseCityFromAddress(address) {
   return { city: match[1].trim(), state: match[2].trim() }
 }
 
+/** Stable suffix so two worksites that share county, date, employer, and headcount stay distinct. */
+function warnWorksiteHash(parts) {
+  let hash = 2166136261
+  const text = parts.map((part) => String(part || '')).join('|')
+  for (let i = 0; i < text.length; i += 1) {
+    hash ^= text.charCodeAt(i)
+    hash = Math.imul(hash, 16777619)
+  }
+  return (hash >>> 0).toString(16).padStart(8, '0')
+}
+
+/**
+ * Ingest upserts on source_record_id. The legacy California key is county + notice
+ * date + employer + headcount, so a second worksite replaces the first. Keep that
+ * key on the last row (the one already stored) and give every earlier worksite its own id.
+ */
+function disambiguateCaliforniaRecordIds(records) {
+  const groups = new Map()
+  for (const record of records) {
+    const id = record.raw.source_record_id
+    const group = groups.get(id)
+    if (group) group.push(record)
+    else groups.set(id, [record])
+  }
+  for (const group of groups.values()) {
+    if (group.length < 2) continue
+    const used = new Set([group[group.length - 1].raw.source_record_id])
+    for (const record of group.slice(0, -1)) {
+      const payload = record.raw.payload || {}
+      const hash = warnWorksiteHash([
+        payload.address,
+        payload.effective_date,
+        payload.processed_date,
+        payload.layoff_type,
+      ])
+      let next = `${record.raw.source_record_id}-${hash}`
+      let n = 2
+      while (used.has(next)) {
+        next = `${record.raw.source_record_id}-${hash}-${n}`
+        n += 1
+      }
+      used.add(next)
+      record.raw.source_record_id = next
+    }
+  }
+  return records
+}
+
 export function mapNewYorkWarnRows(rows, source) {
   return rows.map((row, index) => {
     const entity = pickField(row, ['Business Legal Name', 'Company Name', 'Company'])
@@ -172,7 +220,7 @@ export function mapNewYorkWarnRows(rows, source) {
 }
 
 export function mapCaliforniaWarnRows(rows, source) {
-  return rows.map((row, index) => {
+  const mapped = rows.map((row, index) => {
     const entity = row.company
     const county = row.county
     const noticeDate = row.notice_date
@@ -199,6 +247,7 @@ export function mapCaliforniaWarnRows(rows, source) {
       payload: row,
     })
   })
+  return disambiguateCaliforniaRecordIds(mapped)
 }
 
 export function mapIllinoisWarnRows(rows, source) {
