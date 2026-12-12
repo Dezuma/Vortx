@@ -38,6 +38,36 @@ await check('parses california warn xlsx fixture', async () => {
   if (!mapped[0].event.entity_name) throw new Error('missing mapped entity')
 })
 
+await check('keeps each new york worksite when tableau index repeats', async () => {
+  const source = {
+    slug: 'new-york-warn-notices',
+    jurisdiction: 'NY',
+    source_url: 'https://public.tableau.com/views/WorkerAdjustmentRetrainingNotificationWARN/WARN',
+  }
+  const row = (name, address) => ({
+    'Business Legal Name': name,
+    'Date of WARN Notice ': '2026-05-04',
+    'Date Layoff/Closure Starts': '2026-07-06',
+    'Impacted Site County': 'Kings',
+    'Impacted Site Address': address,
+    'Number of Affected Workers ': '40',
+    Index: '1',
+  })
+  const rows = [
+    row('Air Company Holdings Inc.', '10 Grand Street Brooklyn, NY, 11211'),
+    row('Other Employer LLC', '1 Main Street Buffalo, NY, 14201'),
+    row('Air Company Holdings Inc.', '94 Scott Ave Brooklyn, NY, 11237'),
+  ]
+  const mapped = mapNewYorkWarnRows(rows, source)
+  const ids = mapped.map((record) => record.raw.source_record_id)
+  if (new Set(ids).size !== 3) throw new Error(`collapsed worksites: ${ids.join(' | ')}`)
+  if (ids.some((id) => id === 'ny-warn-1')) throw new Error('tableau index was used as the record id')
+  const again = mapNewYorkWarnRows(rows, source).map((record) => record.raw.source_record_id)
+  if (again.join('\n') !== ids.join('\n')) throw new Error('worksite ids changed on a second pass')
+  if (mapped[0].event.entity_name !== 'Air Company Holdings Inc.') throw new Error(mapped[0].event.entity_name)
+  if (mapped[1].event.entity_name !== 'Other Employer LLC') throw new Error(mapped[1].event.entity_name)
+})
+
 await check('parses new york warn csv fixture', async () => {
   const text = readFileSync(new URL('../test/fixtures/ny-warn-sample.csv', import.meta.url), 'utf8')
   const rows = parseCsvRows(text)
