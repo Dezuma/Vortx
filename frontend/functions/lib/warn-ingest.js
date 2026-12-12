@@ -135,6 +135,20 @@ function parseCityFromAddress(address) {
   return { city: match[1].trim(), state: match[2].trim() }
 }
 
+/**
+ * Tableau's Index column restarts in each county group. Ingest upserts on
+ * source_record_id, so keying only on Index keeps the last employer in that
+ * group and drops the rest. Employer, dates, county, and street address
+ * stay unique across a full WARN export and stay the same on the next pull.
+ */
+function newYorkWarnRecordKey({ entity, noticeDate, effectiveDate, county, address, index }) {
+  const parts = [entity, noticeDate, effectiveDate, county, address]
+    .map((part) => String(part || '').replace(/\s+/g, ' ').trim())
+    .filter(Boolean)
+  if (parts.length >= 2) return `ny-warn-${parts.join('|')}`.slice(0, 240)
+  return `ny-warn-row-${index + 1}`
+}
+
 export function mapNewYorkWarnRows(rows, source) {
   return rows.map((row, index) => {
     const entity = pickField(row, ['Business Legal Name', 'Company Name', 'Company'])
@@ -151,7 +165,14 @@ export function mapNewYorkWarnRows(rows, source) {
       .filter(Boolean)
       .join('; ')
     const workersRaw = pickField(row, ['Number of Affected Workers', 'Number of Affected Workers '])
-    const recordKey = pickField(row, ['Index']) || `${entity}-${noticeDate}-${county}-${index + 1}`
+    const recordKey = newYorkWarnRecordKey({
+      entity,
+      noticeDate: noticeDate || postedDate,
+      effectiveDate,
+      county,
+      address,
+      index,
+    })
     const { city, state } = parseCityFromAddress(address)
 
     return mapWarnIngestRecord({
@@ -165,7 +186,7 @@ export function mapNewYorkWarnRows(rows, source) {
       noticeDate: noticeDate || postedDate,
       effectiveDate,
       layoffType,
-      sourceRecordId: `ny-warn-${recordKey}`,
+      sourceRecordId: recordKey,
       payload: row,
     })
   })
